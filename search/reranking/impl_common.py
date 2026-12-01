@@ -507,12 +507,13 @@ class CrossEncoderReranker(RerankerBase):
 
     def _load_model(self):
         from sentence_transformers import CrossEncoder
-        dtype = "auto"
-        if self.use_bf16:
-            dtype = torch.bfloat16
-        elif self.use_fp16:
-            dtype = torch.float16
-        self.model_kwargs["dtype"] = dtype
+        if "dtype" not in self.model_kwargs:
+            dtype = "auto"
+            if self.use_bf16:
+                dtype = torch.bfloat16
+            elif self.use_fp16:
+                dtype = torch.float16
+            self.model_kwargs["dtype"] = dtype
         model = CrossEncoder(self.reranker_name, device="cuda",
                              max_length=self.max_length,
                              revision=self.revision,
@@ -520,8 +521,12 @@ class CrossEncoderReranker(RerankerBase):
                              model_kwargs=self.model_kwargs)
         return model
 
-    def rerank_pairs(self, queries: List[str], docs: List[str], proba: bool = False):
-        pairs = list(zip(queries, docs))
-        scores = self.model.predict(pairs, batch_size=self.batch_size, show_progress_bar=False, **self.predict_kwargs)
-        return scores.tolist()
+    def rerank(self, query: str, docs: List[str], proba: bool = False):
+        results = self.model.rank(
+            query, docs, batch_size=self.batch_size, show_progress_bar=False, **self.predict_kwargs
+        )
+        results = sorted(results, key=lambda x: x["corpus_id"])
+        return [result["score"] for result in results]
 
+    def rerank_pairs(self, queries: List[str], docs: List[str], proba: bool = False):
+        raise NotImplementedError()

@@ -1,0 +1,10 @@
+[
+  {
+    "name": "speakleash/Bielik-SPLADE-82M-v1.0",
+    "type": "sparse",
+    "batch_size": 32,
+    "model_kwargs": {
+      "dtype": "bfloat16"
+    }
+  }
+]
