@@ -2,7 +2,7 @@ import logging
 import re
 from collections.abc import Iterable
 from copy import deepcopy
-from itertools import islice
+from itertools import batched
 from pathlib import Path
 
 import torch
@@ -69,14 +69,6 @@ class SparseIndex(SearchIndex):
         return options
 
     @staticmethod
-    def _batched(items: Iterable[IndexInput], size: int):
-        if size < 1:
-            raise ValueError("batch size must be at least one")
-        iterator = iter(items)
-        while batch := tuple(islice(iterator, size)):
-            yield batch
-
-    @staticmethod
     def _encode_batch(encode, batch, options):
         ids = [item.id for item in batch]
         previous_threads = torch.get_num_threads()
@@ -99,7 +91,7 @@ class SparseIndex(SearchIndex):
         logging.info("Building sparse index %s", self.index_dir)
         self.backend.build(
             self._encode_batch(model.encode_document, batch, options)
-            for batch in self._batched(docs, options["batch_size"] * 16)
+            for batch in batched(docs, options["batch_size"] * 16)
         )
 
     def search(self, queries: list[IndexInput], k: int, batch_size=1024, verbose=True,
