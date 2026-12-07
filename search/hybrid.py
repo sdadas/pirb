@@ -17,6 +17,7 @@ from tqdm import tqdm
 from data import IndexInput, IndexResult, RetrievalTask
 from search.base import SearchIndex
 from search.reranking import RerankerBase, Reranker, LLMReranker
+from search.reranking.score_log import RerankerScoreLog
 
 
 class HybridStrategy(ABC):
@@ -73,7 +74,11 @@ class RerankerHybrid(HybridStrategy):
         self.rerank_limit = kwargs.get("rerank_limit", None)
         self.batch_size = kwargs.get("batch_size", 32)
         self.threads = kwargs.get("threads", 1)
+        self.save_scores = kwargs.get("save_scores", kwargs.get("reranker_type") == "decider")
+        if not isinstance(self.save_scores, bool):
+            raise ValueError("save_scores must be a boolean")
         self.reranker: Optional[RerankerBase] = None
+        self._score_log: Optional[RerankerScoreLog] = None
         self._stats_queries = 0
         self._stats_elapsed = 0.0
 
@@ -82,14 +87,14 @@ class RerankerHybrid(HybridStrategy):
         reranker_name = self.args['reranker_name']
         logging.info(f"Loading {reranker_type} reranker {reranker_name}")
         self.reranker = Reranker.from_config(self.args)
-        if hasattr(self.reranker, "configure_score_log"):
-            self.reranker.configure_score_log(getattr(self, "config_name", reranker_name))
         if isinstance(self.reranker, LLMReranker):
             self.batch_size = 1024 * 1024
 
     def merge_results(self, queries: List[IndexInput], index_results: List[Dict], k: int) -> Dict:
         if self.reranker is None:
             self._load_reranker()
+        if self.save_scores and self._score_log is None:
+            self._score_log = RerankerScoreLog(getattr(self, "config_name", self.args["reranker_name"]))
         passages = self._load_task_data()
         queries = {query.id: query for query in queries}
         if isinstance(self.reranker, LLMReranker) and self.threads > 1:
@@ -177,8 +182,8 @@ class RerankerHybrid(HybridStrategy):
         query = queries[qid].text
         results = []
         start_time = time.time()
-        if hasattr(self.reranker, "load_scores"):
-            if (cached := self.reranker.load_scores(self.task.task_id, qid)) is not None:
+        if self._score_log is not None:
+            if (cached := self._score_log.load(self.task.task_id, qid)) is not None:
                 return cached[:k]
         for i in range(0, len(docids), self.batch_size):
             batch = docids[i:i + self.batch_size]
@@ -186,10 +191,10 @@ class RerankerHybrid(HybridStrategy):
             with torch.no_grad():
                 outputs = self.reranker.rerank(query, docs)
                 outputs = [outputs] if not isinstance(outputs, list) else outputs
-            results.extend([IndexResult(docid, float(score)) for docid, score in zip(batch, outputs)])
+            results.extend(IndexResult(docid, float(score)) for docid, score in zip(batch, outputs, strict=True))
         results.sort(key=lambda v: -v.score)
-        if hasattr(self.reranker, "store_scores"):
-            self.reranker.store_scores(self.task.task_id, qid, results)
+        if self._score_log is not None:
+            self._score_log.store(self.task.task_id, qid, results)
         results = results[:k]
         self._stats_queries += 1
         self._stats_elapsed += (time.time() - start_time)
