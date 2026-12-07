@@ -74,7 +74,7 @@ class RerankerHybrid(HybridStrategy):
         self.rerank_limit = kwargs.get("rerank_limit", None)
         self.batch_size = kwargs.get("batch_size", 32)
         self.threads = kwargs.get("threads", 1)
-        self.save_scores = kwargs.get("save_scores", kwargs.get("reranker_type") == "decider")
+        self.save_scores = kwargs.get("save_scores", True)
         if not isinstance(self.save_scores, bool):
             raise ValueError("save_scores must be a boolean")
         self.reranker: Optional[RerankerBase] = None

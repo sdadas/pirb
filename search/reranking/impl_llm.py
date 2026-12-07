@@ -35,6 +35,9 @@ class LLMReranker(RerankerBase):
         self.temperature = config.get("temperature", 0.0)
         self.max_tokens = config.get("max_tokens", None)
         self.extra_body = config.get("extra_body", {})
+        self.retries = config.get("retries", 3)
+        if type(self.retries) is not int or self.retries < 0:
+            raise ValueError("retries must be a non-negative integer")
         self.api_key = config.get("api_key", "-")
         if self.api_key and self.api_key.startswith("$"):
             self.api_key = os.environ[self.api_key[1:]]
@@ -51,45 +54,72 @@ class LLMReranker(RerankerBase):
         return responses
 
     async def call_async(self, request: LLMCall, semaphore: asyncio.Semaphore) -> LLMCall:
-        from openai import AsyncOpenAI
-        async with semaphore:
-            api_base = self.api_base
-            if isinstance(self.api_base, list):
-                api_base = choice(self.api_base)
-            client = AsyncOpenAI(api_key=self.api_key, base_url=api_base)
-            resp = await client.chat.completions.create(
-                messages=request.messages,
-                model=self.api_name,
-                max_completion_tokens=self.max_tokens,
-                temperature=self.temperature,
-                extra_body=self.extra_body
-            )
-            self._report_usage(resp)
-            completion = resp.choices[0]
-            assert completion.finish_reason != "length" or not self.error_on_max_len, "model max length reached"
-            request.response = completion.message.content
-            await client.close()
-            return request
+        from openai import AsyncOpenAI, AuthenticationError
+        api_base = choice(self.api_base) if isinstance(self.api_base, list) else self.api_base
+        attempts = 1 + self.retries
+        async with semaphore, AsyncOpenAI(api_key=self.api_key, base_url=api_base, max_retries=0) as client:
+            for attempt in range(1, attempts + 1):
+                try:
+                    response = await client.chat.completions.create(
+                        messages=request.messages,
+                        model=self.api_name,
+                        max_completion_tokens=self.max_tokens,
+                        temperature=self.temperature,
+                        extra_body=self.extra_body,
+                    )
+                except AuthenticationError:
+                    raise
+                except Exception:
+                    if attempt == attempts:
+                        raise
+                    continue
+                error = self._apply_response(request, response)
+                if error is None:
+                    return request
+        raise RuntimeError(f"LLM reranker {self.api_name!r} failed after {attempts} attempts: {error}")
 
-    def call(self, request: LLMCall):
-        from openai import OpenAI
-        api_base = self.api_base
-        if isinstance(self.api_base, list):
-            api_base = choice(self.api_base)
-        client = OpenAI(api_key=self.api_key, base_url=api_base)
-        resp = client.chat.completions.create(
-            messages=request.messages,
-            model=self.api_name,
-            max_completion_tokens=self.max_tokens,
-            temperature=self.temperature,
-            extra_body=self.extra_body
-        )
-        self._report_usage(resp)
-        completion = resp.choices[0]
-        assert completion.finish_reason != "length" or not self.error_on_max_len, "model max length reached"
-        request.response = completion.message.content
-        client.close()
-        return request
+    def call(self, request: LLMCall) -> LLMCall:
+        from openai import AuthenticationError, OpenAI
+        api_base = choice(self.api_base) if isinstance(self.api_base, list) else self.api_base
+        attempts = 1 + self.retries
+        with OpenAI(api_key=self.api_key, base_url=api_base, max_retries=0) as client:
+            for attempt in range(1, attempts + 1):
+                try:
+                    response = client.chat.completions.create(
+                        messages=request.messages,
+                        model=self.api_name,
+                        max_completion_tokens=self.max_tokens,
+                        temperature=self.temperature,
+                        extra_body=self.extra_body,
+                    )
+                except AuthenticationError:
+                    raise
+                except Exception:
+                    if attempt == attempts:
+                        raise
+                    continue
+                error = self._apply_response(request, response)
+                if error is None:
+                    return request
+        raise RuntimeError(f"LLM reranker {self.api_name!r} failed after {attempts} attempts: {error}")
+
+    def _apply_response(self, request: LLMCall, response) -> str | None:
+        choices = getattr(response, "choices", None)
+        completion = choices[0] if choices else None
+        finish_reason = getattr(completion, "finish_reason", None)
+        self._report_usage(getattr(response, "usage", None), finish_reason)
+
+        message = getattr(completion, "message", None)
+        content = getattr(message, "content", None)
+        assert finish_reason != "length" or not self.error_on_max_len, "model max length reached"
+        if finish_reason == "length" or (content and content.strip()):
+            request.response = content
+            return None
+
+        error = f"empty response (finish_reason={finish_reason!r})" if choices else "response contains no choices"
+        details = (getattr(completion, "error", None) or getattr(response, "error", None)
+                   or getattr(message, "refusal", None))
+        return f"{error}: {details}" if details else error
 
     def rerank_pairs(self, queries: List[str], docs: List[str], proba: bool = False):
         raise NotImplementedError("Pair based reranking not possible for LLMReranker")
@@ -97,15 +127,13 @@ class LLMReranker(RerankerBase):
     def rerank(self, query: str, docs: List[str], proba: bool = False):
         return NotImplementedError()
 
-    def _report_usage(self, response):
+    def _report_usage(self, usage, finish_reason):
         with self._usage_lock:
             self.usage.calls += 1
-            if response.usage:
-                self.usage.input_tokens += response.usage.prompt_tokens
-                self.usage.output_tokens += response.usage.completion_tokens
-            if response.choices and len(response.choices) > 0:
-                completion = response.choices[0]
-                self.usage.length_errors += (1 if completion.finish_reason == "length" else 0)
+            if usage:
+                self.usage.input_tokens += usage.prompt_tokens
+                self.usage.output_tokens += usage.completion_tokens
+            self.usage.length_errors += (finish_reason == "length")
 
 
 class RankGPTReranker(LLMReranker):
