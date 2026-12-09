@@ -222,9 +222,9 @@ class RankGPTReranker(LLMReranker):
 
     def rerank(self, query: str, docs: List[str], proba: bool = False):
         docs_copy = docs.copy()
-        slice_start = len(docs) - self.sliding_window_size
+        slice_start = max(0, len(docs) - self.sliding_window_size)
         while slice_start >= 0:
-            slice_end = slice_start + self.sliding_window_size
+            slice_end = min(slice_start + self.sliding_window_size, len(docs_copy))
             docs_slice = docs_copy[slice_start:slice_end]
             sorted_slice = self.rerank_slice(query, docs_slice)
             for idx, slice_idx in enumerate(range(slice_start, slice_end)):
