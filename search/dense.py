@@ -6,12 +6,13 @@ from tqdm import tqdm
 from backend import IndexBackend
 from data import IndexInput
 from search.base import SearchIndex
-from search.retrieval import Retriever, RetrieverBase
+from search.retrieval import Retriever
+from search.retrieval.base import EncoderCache, RetrieverBase
 
 
 class DenseIndex(SearchIndex):
 
-    def __init__(self, data_dir: str, encoder: Dict):
+    def __init__(self, data_dir: str, encoder: Dict, *, encoder_cache: EncoderCache[RetrieverBase] | None = None):
         self._st_bs = encoder.get("batch_size", 32)
         self.data_dir = data_dir
         self.index_name = encoder["name"].replace("/", "_").replace(".", "_")
@@ -24,6 +25,7 @@ class DenseIndex(SearchIndex):
         self.passage_prefix: Optional[str] = encoder.get("p_prefix", None)
         self.query_prefix_name: Optional[str] = encoder.get("q_prefix_name", None)
         self.passage_prefix_name: Optional[str] = encoder.get("p_prefix_name", None)
+        self._encoder_cache = encoder_cache
         self.encoder: Optional[RetrieverBase] = None
 
     def _create_backend(self, encoder_spec: Dict):
@@ -31,13 +33,18 @@ class DenseIndex(SearchIndex):
         if isinstance(backend, str):
             return IndexBackend.from_config({"backend_type": backend, "index_dir": self.index_dir})
         elif isinstance(backend, dict):
-            backend["index_dir"] = self.index_dir
-            return IndexBackend.from_config(backend)
+            return IndexBackend.from_config({**backend, "index_dir": self.index_dir})
         raise AssertionError("'backend' arg accepts backend name or backend config as dict")
 
     def _load_encoder(self):
-        if self.encoder is None:
+        if self.encoder is not None:
+            return
+        if self._encoder_cache is None:
             self.encoder = Retriever.from_config(self.encoder_spec)
+        else:
+            self.encoder = self._encoder_cache.get_or_load(
+                self.encoder_spec, lambda: Retriever.from_config(self.encoder_spec)
+            )
 
     def _encode_kwargs(self, query: bool) -> Dict:
         kwargs = {

@@ -13,6 +13,7 @@ from transformers import HfArgumentParser
 
 from data import RetrievalTask, Benchmark, IndexResult
 from search import SearchIndex, AutoIndex
+from search.retrieval.base import EncoderCache
 
 # patch fcntl on Windows
 try:
@@ -228,13 +229,17 @@ if __name__ == '__main__':
     index_paths = []
     for encoder in encoders:
         ndcg_tasks = 0.0
-        for task in benchmark.tasks:
-            print(f"Results for task: {task.task_id.upper()}")
-            model = AutoIndex.from_config(encoder, task, args)
-            _add_index_path(index_paths, model)
-            ndcg_tasks += evaluator.eval_task(task, model, metadata=encoder)
-            del model
-            torch.cuda.empty_cache()
+        with EncoderCache() as encoder_cache:
+            for task in benchmark.tasks:
+                print(f"Results for task: {task.task_id.upper()}")
+                index = AutoIndex.from_config(encoder, task, args, encoder_cache=encoder_cache)
+                try:
+                    _add_index_path(index_paths, index)
+                    ndcg_tasks += evaluator.eval_task(task, index, metadata=encoder)
+                finally:
+                    del index
+                torch.cuda.empty_cache()
+        torch.cuda.empty_cache()
         print(evaluator.stats)
         evaluator.stats = {}
         print(f"Average NDCG@{args.ndcg_k} for {len(benchmark)} tasks: {ndcg_tasks / len(benchmark):.2f}")

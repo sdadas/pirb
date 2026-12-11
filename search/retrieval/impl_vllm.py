@@ -28,7 +28,7 @@ class VLLMEmbeddings(RetrieverBase):
             dtype = "float16"
         elif self.config.get("bf16", False):
             dtype = "bfloat16"
-        extra_args = self.config.get("model_kwargs", {})
+        extra_args = dict(self.config.get("model_kwargs", {}))
         if "max_seq_length" in self.config:
             extra_args["max_model_len"] = self.config["max_seq_length"]
         if self.truncate_dim is not None:
