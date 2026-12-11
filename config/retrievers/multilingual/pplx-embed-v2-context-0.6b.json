@@ -1,0 +1,13 @@
+[
+  {
+    "name": "perplexity-ai/pplx-embed-v2-context-0.6b",
+    "type": "pplx_v2",
+    "bf16": true,
+    "batch_size": 16,
+    "normalize": true,
+    "model_kwargs": {
+      "trust_remote_code": true,
+      "attn_implementation": "sdpa"
+    }
+  }
+]
